@@ -77,6 +77,7 @@
 #include "ha_webhooks.h"
 #include "precondition.h"
 #include "track_popup.h"
+#include "cam_seq.h"
 #include "esp_timer.h"
 #include "log_stream.h"
 
@@ -1018,6 +1019,91 @@ static esp_err_t track_popup_handler(httpd_req_t *req)
     }
 
     return httpd_resp_send(req, "Track popup queued", HTTPD_RESP_USE_STRLEN);
+}
+
+/* ------------------------------------------------------------------ */
+/* cam_seq: programmable camera-view transition replay                 */
+/* ------------------------------------------------------------------ */
+
+#define CAM_SEQ_MAX_JSON_BYTES 8192
+
+static esp_err_t cam_seq_load_handler(httpd_req_t *req)
+{
+    if (req->content_len == 0U) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Empty sequence");
+        return ESP_FAIL;
+    }
+    if (req->content_len > CAM_SEQ_MAX_JSON_BYTES) {
+        httpd_resp_send_err(req, HTTPD_413_CONTENT_TOO_LARGE, "Sequence too large");
+        return ESP_FAIL;
+    }
+
+    char *buf = malloc(req->content_len + 1);
+    if (buf == NULL) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+        return ESP_FAIL;
+    }
+
+    size_t received = 0;
+    while (received < req->content_len) {
+        int n = httpd_req_recv(req, buf + received, req->content_len - received);
+        if (n <= 0) {
+            free(buf);
+            httpd_resp_send_err(req, HTTPD_408_REQ_TIMEOUT, "Incomplete sequence");
+            return ESP_FAIL;
+        }
+        received += (size_t)n;
+    }
+    buf[received] = '\0';
+
+    if (!cam_seq_load_json(buf, received)) {
+        free(buf);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid sequence JSON");
+        return ESP_FAIL;
+    }
+    free(buf);
+    return httpd_resp_send(req, "Sequence loaded", HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t cam_seq_arm_handler(httpd_req_t *req)
+{
+    if (!cam_seq_arm()) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "No sequence loaded");
+        return ESP_FAIL;
+    }
+    return httpd_resp_send(req, "Armed", HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t cam_seq_disarm_handler(httpd_req_t *req)
+{
+    cam_seq_disarm();
+    return httpd_resp_send(req, "Disarmed", HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t cam_seq_status_handler(httpd_req_t *req)
+{
+    bool armed = false;
+    uint32_t duration_ms = 0, elapsed_ms = 0;
+    uint8_t ow = 0, ed = 0;
+    uint32_t ow_sent = 0, ed_sent = 0;
+    uint32_t tx_done = 0, tx_success = 0, tx_aborted = 0;
+    cam_seq_get_status(&armed, &duration_ms, &elapsed_ms, &ow, &ed);
+    cam_seq_get_fired(&ow_sent, &ed_sent);
+    can_get_tx_stats(CAN_BUS_1, &tx_done, &tx_success, &tx_aborted);
+
+    char resp[384];
+    snprintf(resp, sizeof(resp),
+             "{\"armed\":%s,\"duration_ms\":%lu,\"elapsed_ms\":%lu,"
+             "\"overwrites\":%u,\"edges\":%u,"
+             "\"overwrites_sent\":%lu,\"edges_sent\":%lu,"
+             "\"tx_done\":%lu,\"tx_success\":%lu,\"tx_aborted\":%lu}",
+             armed ? "true" : "false",
+             (unsigned long)duration_ms, (unsigned long)elapsed_ms, ow, ed,
+             (unsigned long)ow_sent, (unsigned long)ed_sent,
+             (unsigned long)tx_done, (unsigned long)tx_success,
+             (unsigned long)tx_aborted);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
 }
 
 static esp_err_t logo_handler(httpd_req_t *req)
@@ -2300,6 +2386,30 @@ static const httpd_uri_t track_popup = {
     .handler   = track_popup_handler,
     .user_ctx  = NULL
 };
+static const httpd_uri_t cam_seq_load_uri = {
+    .uri       = "/cam_seq",
+    .method    = HTTP_POST,
+    .handler   = cam_seq_load_handler,
+    .user_ctx  = NULL
+};
+static const httpd_uri_t cam_seq_arm_uri = {
+    .uri       = "/cam_seq_arm",
+    .method    = HTTP_POST,
+    .handler   = cam_seq_arm_handler,
+    .user_ctx  = NULL
+};
+static const httpd_uri_t cam_seq_disarm_uri = {
+    .uri       = "/cam_seq_disarm",
+    .method    = HTTP_POST,
+    .handler   = cam_seq_disarm_handler,
+    .user_ctx  = NULL
+};
+static const httpd_uri_t cam_seq_status_uri = {
+    .uri       = "/cam_seq_status",
+    .method    = HTTP_GET,
+    .handler   = cam_seq_status_handler,
+    .user_ctx  = NULL
+};
 static const httpd_uri_t store_auto_data_uri = {
     .uri       = "/store_auto_data",
     .method    = HTTP_POST,
@@ -3179,6 +3289,10 @@ static httpd_handle_t config_server_init(void)
 		httpd_register_uri_handler(server, &system_reboot);
 		httpd_register_uri_handler(server, &precondition_toggle);
 		httpd_register_uri_handler(server, &track_popup);
+		httpd_register_uri_handler(server, &cam_seq_load_uri);
+		httpd_register_uri_handler(server, &cam_seq_arm_uri);
+		httpd_register_uri_handler(server, &cam_seq_disarm_uri);
+		httpd_register_uri_handler(server, &cam_seq_status_uri);
 		httpd_register_uri_handler(server, &store_canflt_uri);
 		httpd_register_uri_handler(server, &load_canflt_uri);
 		httpd_register_uri_handler(server, &store_auto_data_uri);
@@ -3223,6 +3337,10 @@ void config_server_restart(void)
 		httpd_register_uri_handler(server, &system_reboot);
 		httpd_register_uri_handler(server, &precondition_toggle);
 		httpd_register_uri_handler(server, &track_popup);
+		httpd_register_uri_handler(server, &cam_seq_load_uri);
+		httpd_register_uri_handler(server, &cam_seq_arm_uri);
+		httpd_register_uri_handler(server, &cam_seq_disarm_uri);
+		httpd_register_uri_handler(server, &cam_seq_status_uri);
 		httpd_register_uri_handler(server, &store_canflt_uri);
 		httpd_register_uri_handler(server, &load_canflt_uri);
 		httpd_register_uri_handler(server, &store_auto_data_uri);

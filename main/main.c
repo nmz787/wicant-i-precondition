@@ -59,6 +59,7 @@
 #include "hw_config.h"
 #include "dev_status.h"
 #include "precondition.h"
+#include "cam_seq.h"
 #include "beep.h"
 #include "debug_logs.h"
 #include "debug_logs_config.h"
@@ -443,6 +444,7 @@ static void can_rx_task(void *pvParameters)
             // the single-bus protocols (slcan/realdash/elm327/mqtt) see
             // CAN_BUS_0 traffic only.
             precondition_can_rx_hook(&rx_msg, rx_bus);
+            cam_seq_classical_hook(&rx_msg, rx_bus);
             {
                 twai_message_t fwd_msg = rx_msg;
                 can_bus_t fwd_bus;
@@ -612,6 +614,7 @@ static void can_fd_rx_task(void *pvParameters)
 		{
 			continue;
 		}
+		cam_seq_fd_hook(&rx_msg, rx_bus);
 		if (protocol != SAVVYCAN || !tcp_port_open())
 		{
 			continue;
@@ -798,6 +801,7 @@ void app_main(void)
 	// These services read wiring and preconditioning settings during initialization.
 	beep_init();
 	precondition_init();
+	cam_seq_init();
 	slcan_init(&send_to_host);
 
 	int8_t can_datarate = config_server_get_can_rate();

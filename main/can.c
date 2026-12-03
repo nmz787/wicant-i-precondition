@@ -2140,6 +2140,21 @@ bool can_any_enabled(void)
 // Safe to call from any task; do not call from an ISR or while holding
 // node_lock. It only reads state (and, on EB-FD, read-only controller
 // registers) and never changes the bus.
+void can_get_tx_stats(can_bus_t bus, uint32_t *tx_done, uint32_t *tx_success,
+                      uint32_t *tx_aborted)
+{
+	if (bus >= CAN_BUS_COUNT)
+	{
+		if (tx_done) *tx_done = 0;
+		if (tx_success) *tx_success = 0;
+		if (tx_aborted) *tx_aborted = 0;
+		return;
+	}
+	if (tx_done) *tx_done = can_diag[bus].tx_done;
+	if (tx_success) *tx_success = can_diag[bus].tx_success;
+	if (tx_aborted) *tx_aborted = can_diag[bus].tx_aborted;
+}
+
 void can_dump_diagnostics(const char *why)
 {
 	int64_t now = esp_timer_get_time();

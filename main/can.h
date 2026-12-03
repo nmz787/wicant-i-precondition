@@ -111,4 +111,10 @@ uint8_t can_get_bitrate(can_bus_t bus);
 // Verbose bring-up diagnostics: call from task context only (not an ISR and
 // not while holding a node lock). Safe with buses up or down.
 void can_dump_diagnostics(const char *why);
+
+/* Snapshot TX counters for a bus: how many frames completed, how many won
+ * arbitration (tx_success) vs lost it (tx_aborted). Used to verify whether an
+ * injected frame actually reached the bus. */
+void can_get_tx_stats(can_bus_t bus, uint32_t *tx_done, uint32_t *tx_success,
+                      uint32_t *tx_aborted);
 #endif

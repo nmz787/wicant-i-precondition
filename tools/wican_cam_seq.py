@@ -12,6 +12,13 @@ The steady gear enum (0x035 bytes 4/24) is 0x00=Park, 0x05=Drive, 0x06=Neutral,
 0x07=Reverse. ADAS_PARK switches its camera view to follow it: Park/rear,
 Drive/front, Reverse/rear parking camera.
 
+Two gates matter in a real car (they were zero on the bench where this was
+first developed):
+  - 0x035 byte8 must be 0x00 or ADAS_PARK silently rejects the spoofed gear.
+  - Drive alone never opens the camera overlay; it only switches the view
+    inside an already-open parking cam. So rear_to_front is two-phase:
+    Reverse (~800 ms) opens the cam, then Drive switches it to front.
+
 Examples:
     tools/wican_cam_seq.py --host 192.168.1.20 --seq rear_to_front --arm
     tools/wican_cam_seq.py --host 192.168.1.20 --seq front_to_rear --arm
@@ -91,11 +98,28 @@ def build_sequence(direction, duration_ms=6000):
     are omitted by default.
     """
     if direction == "rear_to_front":
+        # Two-phase: Reverse opens the parking-cam display, then Drive switches
+        # the view to front. Drive alone never pops up the camera overlay (it
+        # only switches the view inside an already-open parking cam), so we
+        # must first engage Reverse for ~800 ms, then hold Drive.
         overwrites = [
-            # 0x035 byte4 (steady gear): Park=0x00 -> Drive=0x05
-            _ow(0x035, 4, 0xFF, 0x05, CRC_XOR[0x035], burst=3),
-            # 0x035 byte24 (steady gear): Park=0x00 -> Drive=0x05
-            _ow(0x035, 24, 0xFF, 0x05, CRC_XOR[0x035], burst=3),
+            # 0x035 byte4 (steady gear): Reverse=0x07 -> Drive=0x05
+            _ow(0x035, 4, 0xFF, 0x05, CRC_XOR[0x035], burst=3,
+                stages=[(0, 0x07), (800, 0x05)]),
+            # 0x035 byte24 (steady gear): Reverse=0x07 -> Drive=0x05
+            _ow(0x035, 24, 0xFF, 0x05, CRC_XOR[0x035], burst=3,
+                stages=[(0, 0x07), (800, 0x05)]),
+            # 0x035 byte8 (state gate): 0x00 so ADAS_PARK accepts the change.
+            _ow(0x035, 8, 0xFF, 0x00, CRC_XOR[0x035], burst=3),
+        ]
+    elif direction == "rear_to_front_byte8":
+        # Alias kept for the experiment; identical to rear_to_front now.
+        overwrites = [
+            _ow(0x035, 4, 0xFF, 0x05, CRC_XOR[0x035], burst=3,
+                stages=[(0, 0x07), (800, 0x05)]),
+            _ow(0x035, 24, 0xFF, 0x05, CRC_XOR[0x035], burst=3,
+                stages=[(0, 0x07), (800, 0x05)]),
+            _ow(0x035, 8, 0xFF, 0x00, CRC_XOR[0x035], burst=3),
         ]
     elif direction == "front_to_rear":
         overwrites = [
@@ -103,6 +127,8 @@ def build_sequence(direction, duration_ms=6000):
             _ow(0x035, 4, 0xFF, 0x07, CRC_XOR[0x035], burst=3),
             # 0x035 byte24 (steady gear): Drive=0x05 -> Reverse=0x07
             _ow(0x035, 24, 0xFF, 0x07, CRC_XOR[0x035], burst=3),
+            # 0x035 byte8 (state gate): 0x00 so ADAS_PARK accepts the change.
+            _ow(0x035, 8, 0xFF, 0x00, CRC_XOR[0x035], burst=3),
         ]
     else:
         raise ValueError("unknown direction: %s" % direction)
@@ -138,7 +164,8 @@ def http_get(host, path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--host", default="192.168.1.20")
-    ap.add_argument("--seq", choices=["rear_to_front", "front_to_rear"],
+    ap.add_argument("--seq", choices=["rear_to_front", "rear_to_front_byte8",
+                                      "front_to_rear"],
                     help="sequence to upload")
     ap.add_argument("--duration-ms", type=int, default=6000)
     ap.add_argument("--arm", action="store_true")
